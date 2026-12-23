@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import os
 import json
-from engine.query_processor import LogicEngine
+from engine.query_processor import LogicEngine, load_csv
 from assets.charts import ChartLibrary
 from google import genai
 
@@ -100,7 +100,11 @@ with st.sidebar:
     uploaded_file = st.file_uploader("Upload any CSV file", type="csv")
     
     if uploaded_file:
-        df = pd.read_csv(uploaded_file)
+        try:
+            df = load_csv(uploaded_file)
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
         st.success(f"✅ Loaded **{len(df):,}** rows")
         st.session_state.df = df
         st.session_state.engine = LogicEngine(df)
@@ -110,6 +114,8 @@ with st.sidebar:
         for col in df.columns:
             st.markdown(f"- `{col}`")
     else:
+        st.session_state.pop("df", None)
+        st.session_state.pop("engine", None)
         st.info("Upload a CSV to begin exploration.")
 
 # Main Layout
@@ -165,7 +171,7 @@ if 'df' in st.session_state:
                         st.plotly_chart(fig, use_container_width=True)
                         
                         with st.expander("🔧 Technical Details"):
-                            st.code(plan['pandas_code'], language='python')
+                            st.json(plan)
                             
                     except Exception as e:
                         st.error(f"Logic Error: {str(e)}")
