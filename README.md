@@ -5,11 +5,32 @@
 
 ---
 
+## Reproduce a chart
+
+Upload [the synthetic sales CSV](examples/sales.csv) and ask **What is the total revenue by region?** The expected totals are North 36, South 30 and West 9. The model chooses the chart. Check the JSON in Technical Details to see how it interpreted the question.
+
+```mermaid
+flowchart LR
+    A[CSV] --> B[Local pandas frame]
+    B -->|Column names and types| C[Gemini]
+    Q[Question] --> C
+    C --> D[Validate JSON plan]
+    D --> E[Local aggregation]
+    B --> E
+    E --> F[Plotly chart]
+```
+
+The model sees the question and schema. Keep sensitive details out of both. Operations are limited to raw rows, top rows, sum, mean and count. A valid plan can still misinterpret a question. Review the selected columns before relying on the result.
+
+### Offline checks
+
+From the repository root with Python 3.11+ and pandas installed, run `python -m unittest discover -s tests -v`. Tests use fixed model responses to exercise the chart engine without a network connection or API key. They do not measure Gemini accuracy.
+
 ## Features
 
 - **Natural Language Queries** — Ask things like *"Show top 10 by sales"* or *"Distribution of ages"*
 - **Works with Any CSV** — Not locked to any domain. Sales, HR, finance, sports — upload and go
-- **Powered by Gemini 3.5 Flash** — Fast, accurate query-to-chart translation
+- **Powered by Gemini 3.1 Flash Lite** — Fast, accurate query-to-chart translation
 - **5 Chart Types** — Bar, Line, Scatter, Pie, Histogram — picked automatically
 - **API Key in UI** — No `.env` files needed; paste your key directly in the sidebar
 - **Premium Dark UI** — Built with Streamlit, styled for a polished experience
@@ -113,7 +134,7 @@ Text_to_Visual/
 | Layer | Technology |
 |---|---|
 | UI | Streamlit |
-| AI | Google Gemini 2.5 Flash (`google-genai`) |
+| AI | Google Gemini 3.1 Flash Lite (`google-genai`) |
 | Data | Pandas |
 | Charts | Plotly Express |
 

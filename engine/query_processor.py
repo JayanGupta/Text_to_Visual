@@ -1,64 +1,75 @@
-import pandas as pd
+"""Translate natural language to a bounded set of chart operations."""
 import json
-from typing import Dict, Any
+import pandas as pd
+
+
+def load_csv(source):
+    try:
+        frame = pd.read_csv(source)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("Check CSV encoding, headers and row lengths.") from exc
+    if frame.empty:
+        raise ValueError("Supply a header and at least one data row.")
+    return frame
 
 
 class LogicEngine:
-    def __init__(self, df: pd.DataFrame):
+    def __init__(self, df):
         self.df = df
-        self.columns = self.df.columns.tolist()
-        self.dtypes = {col: str(dtype) for col, dtype in self.df.dtypes.items()}
-        self.schema_info = ", ".join([f"{col} ({dtype})" for col, dtype in self.dtypes.items()])
+        self.columns = list(df.columns)
+        self.dtypes = df.dtypes.astype(str).to_dict()
 
-    def get_prompt(self, query: str) -> str:
-        sample = self.df.head(3).to_dict(orient='records')
-        return f"""
-        You are a data analysis expert. Translate the user's query into a JSON plan for Pandas operations.
+    def get_prompt(self, query):
+        return f"""Return a JSON object only. Choose existing columns from {json.dumps(self.dtypes)}.
+For ambiguous or unsupported questions return an error field asking for clarification.
+Required fields: operation (raw, top, sum, mean or count), chart_type (bar, line,
+scatter, pie or histogram), x (group or x column), y (numeric measure, null for
+histogram, "count" for count), title. For top, include integer limit from 1 to 100.
+Histogram requires raw. Example for total revenue by region:
+{{"operation":"sum","chart_type":"bar","x":"region","y":"revenue","title":"Revenue by region"}}
+User question: {json.dumps(query)}"""
 
-        Dataset Schema: {self.schema_info}
-        Sample Rows: {json.dumps(sample, default=str)}
-
-        User Query: "{query}"
-
-        Return ONLY valid JSON with this structure:
-        {{
-            "pandas_code": "A single line of pandas code that transforms the dataframe 'df' into 'result_df'. Use only standard pandas/numpy operations.",
-            "chart_type": "one of: bar, line, scatter, pie, histogram",
-            "x": "column name for x axis",
-            "y": "column name for y axis (or null for histogram)",
-            "title": "Clear descriptive title for the chart"
-        }}
-
-        Rules:
-        - pandas_code must assign the result to result_df
-        - Use actual column names from the schema above
-        - Pick the most suitable chart_type based on the data and query
-        - Do NOT use import statements or multi-line code
-
-        Example:
-        Query: "Top 10 rows by revenue"
-        Output: {{
-            "pandas_code": "result_df = df.nlargest(10, 'revenue')",
-            "chart_type": "bar",
-            "x": "product",
-            "y": "revenue",
-            "title": "Top 10 Products by Revenue"
-        }}
-        """
-
-    def process_query(self, query: str, gemini_client) -> Dict[str, Any]:
-        prompt = self.get_prompt(query)
-        response = gemini_client(prompt)
-
+    def process_query(self, query, gemini_client):
+        if not query.strip():
+            return {"error": "Please enter a question."}
         try:
-            clean_response = response.strip().replace('```json', '').replace('```', '').strip()
-            plan = json.loads(clean_response)
+            raw = gemini_client(self.get_prompt(query))
+            plan = json.loads(raw.strip().removeprefix('```json').removeprefix('```').removesuffix('```'))
+            if isinstance(plan, dict) and isinstance(plan.get("error"), str):
+                return {"error": plan["error"]}
+            self.validate(plan)
             return plan
-        except Exception as e:
-            return {"error": f"Failed to parse model output: {str(e)}", "raw": response}
+        except (AttributeError, ValueError, TypeError) as exc:
+            return {"error": f"Unable to interpret chart request: {exc}"}
 
-    def execute_logic(self, plan: Dict[str, Any]) -> pd.DataFrame:
-        import numpy as np
-        local_vars = {'df': self.df, 'pd': pd, 'np': np}
-        exec(plan['pandas_code'], {"__builtins__": __builtins__, "pd": pd, "np": np}, local_vars)
-        return local_vars['result_df']
+    def validate(self, plan):
+        if not isinstance(plan, dict) or "pandas_code" in plan:
+            raise ValueError("Expected a chart specification.")
+        op, chart = plan.get("operation"), plan.get("chart_type")
+        x, y = plan.get("x"), plan.get("y")
+        if op not in ("raw", "top", "sum", "mean", "count") or chart not in ("bar", "pie", "line", "scatter", "histogram"):
+            raise ValueError("Unsupported operation or chart.")
+        if not isinstance(x, str) or x not in self.columns:
+            raise ValueError("Select an existing x column.")
+        if chart == "histogram":
+            if op != "raw" or y is not None:
+                raise ValueError("Histograms use one raw column.")
+        elif op == "count":
+            if y != "count" or x == y:
+                raise ValueError("Use count as the measure and a different grouping column.")
+        elif not isinstance(y, str) or y == x or y not in self.columns or not pd.api.types.is_numeric_dtype(self.df[y]):
+            raise ValueError("Select a separate numeric measure.")
+        if op == "top" and (type(plan.get("limit")) is not int or not 1 <= plan["limit"] <= 100):
+            raise ValueError("Choose a limit between 1 and 100.")
+
+    def execute_logic(self, plan):
+        self.validate(plan)
+        op, x, y = plan["operation"], plan["x"], plan.get("y")
+        if op == "raw":
+            return self.df.copy()
+        if op == "top":
+            return self.df.nlargest(plan["limit"], y)
+        groups = self.df.groupby(x, dropna=False, sort=False)
+        if op == "count":
+            return groups.size().reset_index(name="count")
+        return groups[y].agg(op).reset_index()
